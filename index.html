@@ -1,0 +1,402 @@
+
+<h2 class="sr-only">3D симулятор: тяни огурец в резинку, она может порваться</h2>
+<style>
+#wrap{padding:1rem 0;touch-action:none;}
+#c{display:block;width:100%;border-radius:14px;cursor:grab;background:#1a1a2e;}
+#c:active{cursor:grabbing;}
+#msg{text-align:center;font-size:15px;font-weight:500;min-height:24px;margin:10px 0 6px;transition:color .3s;}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px;}
+.ctrl{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--color-text-secondary);margin-bottom:6px;}
+.ctrl input{flex:1;}
+.ctrl span{min-width:28px;font-size:12px;font-weight:500;color:var(--color-text-primary);}
+#btnReset{margin-top:10px;width:100%;padding:9px;border-radius:8px;font-size:14px;cursor:pointer;}
+</style>
+<div id="wrap">
+<canvas id="c" height="400"></canvas>
+<div id="msg">Тяни огурец вправо в резинку!</div>
+<div class="row">
+  <div>
+    <div class="ctrl"><label>Длина огурца</label><input type="range" id="cL" min="80" max="360" value="180" step="1"><span id="cLv">180</span></div>
+    <div class="ctrl"><label>Толщина огурца</label><input type="range" id="cR" min="14" max="90" value="34" step="1"><span id="cRv">34</span></div>
+  </div>
+  <div>
+    <div class="ctrl"><label>Диаметр резинки</label><input type="range" id="rD" min="40" max="180" value="80" step="1"><span id="rDv">80</span></div>
+    <div class="ctrl"><label>Прочность резинки</label><input type="range" id="rStr" min="10" max="100" value="50" step="1"><span id="rStrv">50</span></div>
+  </div>
+</div>
+<button id="btnReset">↩ Сбросить</button>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let cucX = 0;
+let dragging = false;
+let dragStartX = 0;
+let dragStartCucX = 0;
+let snapped = false;
+let snapPieces = [];
+let snapAnim = 0;
+let shakeAnim = 0;
+let flickerPieces = [];
+
+function vals() {
+  return {
+    cL: +document.getElementById('cL').value,
+    cR: +document.getElementById('cR').value,
+    rD: +document.getElementById('rD').value,
+    rStr: +document.getElementById('rStr').value,
+  };
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.parentElement.getBoundingClientRect().width;
+  canvas.width = w * dpr;
+  canvas.height = 400 * dpr;
+  canvas.style.width = w + 'px';
+  canvas.style.height = '400px';
+  ctx.scale(dpr, dpr);
+  draw();
+}
+
+function W() { return canvas.width / (window.devicePixelRatio||1); }
+function H() { return 400; }
+
+function drawBackground() {
+  const w = W(), h = H();
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(0,0,w,h);
+  for (let i=0;i<18;i++) {
+    const x = (i*97+37)%w, y=(i*61+23)%h, r=0.8+((i*13)%3)*0.5;
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fillStyle=`rgba(255,255,255,${0.15+((i*7)%5)*0.07})`; ctx.fill();
+  }
+}
+
+function drawCucumber3D(cx, cy, cL, cR, alpha=1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const rx = cL/2, ry = cR;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx+4, ry+4, 0,0,Math.PI*2);
+  ctx.fillStyle='rgba(0,0,0,0.25)';
+  ctx.filter='blur(6px)';
+  ctx.fill();
+  ctx.filter='none';
+  ctx.restore();
+
+  const bg = ctx.createLinearGradient(cx-rx, cy-ry*1.1, cx+rx*0.3, cy+ry*1.1);
+  bg.addColorStop(0,'#c8f080');
+  bg.addColorStop(0.15,'#7ec840');
+  bg.addColorStop(0.5,'#4a9010');
+  bg.addColorStop(0.85,'#2d6008');
+  bg.addColorStop(1,'#1a3a04');
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0,0,Math.PI*2);
+  ctx.fillStyle=bg;
+  ctx.fill();
+  ctx.strokeStyle='#1a3a04';
+  ctx.lineWidth=2;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0,0,Math.PI*2);
+  ctx.clip();
+  for (let i=-5;i<=5;i++) {
+    const ex=cx+i*rx*0.17;
+    ctx.beginPath();
+    ctx.ellipse(ex, cy, rx*0.055, ry*0.88, 0,0,Math.PI*2);
+    ctx.strokeStyle='rgba(0,60,0,0.18)'; ctx.lineWidth=1; ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.ellipse(cx-rx*0.12, cy-ry*0.42, rx*0.52, ry*0.16, -0.15,0,Math.PI*2);
+  ctx.fillStyle='rgba(255,255,255,0.28)'; ctx.fill();
+  ctx.restore();
+
+  [-1,1].forEach(side => {
+    const tx = cx + side*rx*0.98;
+    const tg = ctx.createRadialGradient(tx,cy,0,tx,cy,ry*0.7);
+    tg.addColorStop(0,'#d4a830'); tg.addColorStop(0.5,'#8a6010'); tg.addColorStop(1,'#4a3208');
+    ctx.beginPath();
+    ctx.ellipse(tx, cy, ry*0.42, ry*0.62, 0,0,Math.PI*2);
+    ctx.fillStyle=tg; ctx.fill();
+    ctx.strokeStyle='#3a2206'; ctx.lineWidth=1.2; ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function drawRing3D(cx, cy, rD, rT, stretchX, stretchY, stress) {
+  const outerRx = rD/2*stretchX, outerRy = rD/2*stretchY;
+  const innerRx = Math.max(3, outerRx - rT*stretchX);
+  const innerRy = Math.max(3, outerRy - rT*stretchY);
+
+  const t = Math.min(1, stress);
+  const c1 = lerpColor('#5DCAA5','#ff3a1a', t);
+  const c2 = lerpColor('#085041','#8a0000', t);
+  const c3 = lerpColor('#9FE1CB','#ff9080', t);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, outerRx+6, outerRy+6,0,0,Math.PI*2);
+  ctx.fillStyle='rgba(0,0,0,0.3)';
+  ctx.filter='blur(5px)'; ctx.fill(); ctx.filter='none';
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, outerRx, outerRy,0,0,Math.PI*2);
+  ctx.ellipse(cx, cy, innerRx, innerRy,0,0,Math.PI*2,true);
+  const tg = ctx.createRadialGradient(cx-outerRx*0.28, cy-outerRy*0.28, innerRy*0.2, cx, cy, outerRx);
+  tg.addColorStop(0, c3);
+  tg.addColorStop(0.45, c1);
+  tg.addColorStop(1, c2);
+  ctx.fillStyle=tg;
+  ctx.fill('evenodd');
+  ctx.strokeStyle=c2; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.restore();
+
+  if (stress > 0.5) {
+    const crack = (stress - 0.5)*2;
+    ctx.save();
+    ctx.globalAlpha = crack*0.7;
+    for (let i=0;i<3;i++) {
+      const angle = (i/3)*Math.PI*2 + stress*2;
+      const sx = cx + Math.cos(angle)*outerRx*0.8;
+      const sy = cy + Math.sin(angle)*outerRy*0.8;
+      ctx.beginPath();
+      ctx.moveTo(sx,sy);
+      ctx.lineTo(sx+Math.cos(angle+0.4)*12*crack, sy+Math.sin(angle+0.4)*12*crack);
+      ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+function lerpColor(a, b, t) {
+  const pa=parseInt(a.slice(1),16), pb=parseInt(b.slice(1),16);
+  const ar=(pa>>16)&255,ag=(pa>>8)&255,ab=pa&255;
+  const br=(pb>>16)&255,bg=(pb>>8)&255,bb=pb&255;
+  const r=Math.round(ar+(br-ar)*t), g=Math.round(ag+(bg-ag)*t), bl=Math.round(ab+(bb-ab)*t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function initSnap(cx, cy, rD, rT) {
+  snapPieces = [];
+  for (let i=0;i<22;i++) {
+    const angle = Math.random()*Math.PI*2;
+    const speed = 3+Math.random()*9;
+    const len = rT*0.5 + Math.random()*rD*0.3;
+    snapPieces.push({
+      x: cx + Math.cos(angle)*(rD/2)*0.8,
+      y: cy + Math.sin(angle)*(rD/2)*0.8,
+      vx: Math.cos(angle)*speed*(0.7+Math.random()),
+      vy: Math.sin(angle)*speed*(0.7+Math.random()) - 2,
+      ay: 0.35,
+      len, angle: angle+Math.PI/2,
+      w: rT*0.35+Math.random()*rT*0.4,
+      life: 1,
+      color: Math.random()<0.5 ? '#ff4422' : '#cc2200',
+      rot: (Math.random()-0.5)*0.4,
+      rotV: (Math.random()-0.5)*0.18,
+    });
+  }
+  flickerPieces = [];
+  for (let i=0;i<8;i++) {
+    const angle = Math.random()*Math.PI*2;
+    flickerPieces.push({
+      x: cx+Math.cos(angle)*rD*0.5, y:cy+Math.sin(angle)*rD*0.5,
+      vx:(Math.random()-0.5)*6, vy:-4-Math.random()*5, ay:0.2,
+      r:2+Math.random()*3, life:1, color:'#ffcc44'
+    });
+  }
+  snapAnim = 1;
+}
+
+function updateSnap() {
+  if (!snapped || snapAnim <= 0) return;
+  snapAnim -= 0.012;
+  snapPieces.forEach(p => {
+    p.x+=p.vx; p.y+=p.vy; p.vy+=p.ay; p.vx*=0.97;
+    p.life = Math.max(0, snapAnim);
+    p.rot += p.rotV;
+  });
+  flickerPieces.forEach(p => {
+    p.x+=p.vx; p.y+=p.vy; p.vy+=p.ay; p.vx*=0.95;
+    p.life = Math.max(0, snapAnim*1.5);
+  });
+}
+
+function drawSnap() {
+  snapPieces.forEach(p => {
+    if(p.life<=0) return;
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.translate(p.x,p.y);
+    ctx.rotate(p.rot);
+    ctx.beginPath();
+    ctx.ellipse(0,0,p.len/2,p.w/2,0,0,Math.PI*2);
+    ctx.fillStyle=p.color;
+    ctx.fill();
+    ctx.restore();
+  });
+  flickerPieces.forEach(p => {
+    if(p.life<=0) return;
+    ctx.save();
+    ctx.globalAlpha=p.life*0.9;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fillStyle=p.color; ctx.fill();
+    ctx.restore();
+  });
+}
+
+let rafId = null;
+function loop() {
+  if (snapped && snapAnim > 0) {
+    updateSnap();
+    draw();
+    rafId = requestAnimationFrame(loop);
+  }
+}
+
+function draw() {
+  const v = vals();
+  const w = W(), h = H();
+  ctx.clearRect(0,0,w,h);
+  drawBackground();
+
+  if (snapped) {
+    drawCucumber3D(w/2-60+cucX, h/2, v.cL, v.cR);
+    drawSnap();
+    if (snapAnim <= 0) {
+      const msg = document.getElementById('msg');
+      msg.textContent = 'ПОРВАЛАСЬ! Огурец был слишком большой.';
+      msg.style.color = '#ff4422';
+    }
+    return;
+  }
+
+  const ringCX = w/2 + 30;
+  const cucCX = w/2 - 60 + cucX;
+
+  const cucLeft = cucCX - v.cL/2;
+  const cucRight = cucCX + v.cL/2;
+  const ringLeft = ringCX - v.rD/2;
+  const ringRight = ringCX + v.rD/2;
+  const overlap = Math.max(0, Math.min(cucRight,ringRight)-Math.max(cucLeft,ringLeft));
+  const overlapFrac = Math.min(1, overlap / Math.max(1, v.rD));
+
+  const fits = v.cR <= v.rD/2 * 0.92;
+  const stress = fits ? overlapFrac*0.4 : overlapFrac*(1 + (v.cR/(v.rD/2)-0.92)*3);
+  const snapThreshold = 0.12 + v.rStr/100*0.72;
+
+  let stretchX=1, stretchY=1;
+  if (overlapFrac > 0.05) {
+    if (fits) {
+      stretchX = 1 + overlapFrac*0.25;
+      stretchY = 1 + overlapFrac*Math.max(0,(v.cR/(v.rD/2)-0.4)*0.6);
+    } else {
+      stretchX = 1 + overlapFrac*0.55;
+      stretchY = 1 + overlapFrac*(v.cR/(v.rD/2)-0.3)*1.1;
+    }
+  }
+
+  if (stress >= snapThreshold && overlapFrac > 0.15) {
+    snapped = true;
+    initSnap(ringCX, h/2, v.rD, 14);
+    shakeAnim = 18;
+    const msg = document.getElementById('msg');
+    msg.textContent = 'ПОРВАЛАСЬ!!!';
+    msg.style.color = '#ff2200';
+    draw();
+    rafId = requestAnimationFrame(loop);
+    return;
+  }
+
+  const shake = shakeAnim > 0 ? (Math.random()-0.5)*shakeAnim*0.7 : 0;
+  if (shakeAnim > 0) shakeAnim--;
+
+  if (cucCX < ringCX) {
+    drawRing3D(ringCX+shake, h/2+shake, v.rD, 14, stretchX, stretchY, stress);
+    drawCucumber3D(cucCX, h/2, v.cL, v.cR);
+  } else {
+    drawCucumber3D(cucCX, h/2, v.cL, v.cR);
+    drawRing3D(ringCX+shake, h/2+shake, v.rD, 14, stretchX, stretchY, stress);
+  }
+
+  const msg = document.getElementById('msg');
+  if (overlapFrac < 0.05) {
+    msg.textContent = 'Тяни огурец вправо — в резинку!';
+    msg.style.color = 'var(--color-text-secondary)';
+  } else if (!fits) {
+    const pct = Math.round(Math.min(100, stress/snapThreshold*100));
+    msg.textContent = `Резинка трещит! Натяжение: ${pct}%`;
+    msg.style.color = lerpColor('#ffaa00','#ff2200',pct/100);
+  } else if (overlapFrac > 0.85) {
+    msg.textContent = 'Огурец внутри! Резинка держит.';
+    msg.style.color = '#5DCAA5';
+  } else {
+    msg.textContent = 'Тянешь... резинка растягивается!';
+    msg.style.color = '#aaddaa';
+  }
+}
+
+function getX(e) { return e.touches ? e.touches[0].clientX : e.clientX; }
+
+canvas.addEventListener('mousedown', e => {
+  if (snapped) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (getX(e)-rect.left)*(W()/rect.width);
+  const v = vals();
+  const cucCX = W()/2-60+cucX;
+  if (Math.abs(mx-cucCX) < v.cL/2+24) {
+    dragging=true; dragStartX=getX(e); dragStartCucX=cucX;
+  }
+});
+canvas.addEventListener('touchstart', e => {
+  if (snapped) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (getX(e)-rect.left)*(W()/rect.width);
+  const v = vals();
+  const cucCX = W()/2-60+cucX;
+  if (Math.abs(mx-cucCX) < v.cL/2+24) {
+    dragging=true; dragStartX=getX(e); dragStartCucX=cucX;
+  }
+},{passive:true});
+
+window.addEventListener('mousemove', e => {
+  if (!dragging||snapped) return;
+  cucX = Math.max(-(W()/2-80), Math.min(W()/2-20, dragStartCucX+(getX(e)-dragStartX)));
+  draw();
+});
+window.addEventListener('touchmove', e => {
+  if (!dragging||snapped) return;
+  cucX = Math.max(-(W()/2-80), Math.min(W()/2-20, dragStartCucX+(getX(e)-dragStartX)));
+  draw();
+},{passive:true});
+
+window.addEventListener('mouseup', ()=>dragging=false);
+window.addEventListener('touchend', ()=>dragging=false);
+
+document.getElementById('btnReset').addEventListener('click', ()=>{
+  cucX=0; snapped=false; snapPieces=[]; flickerPieces=[]; snapAnim=0; shakeAnim=0;
+  cancelAnimationFrame(rafId);
+  const msg=document.getElementById('msg');
+  msg.textContent='Тяни огурец вправо — в резинку!';
+  msg.style.color='var(--color-text-secondary)';
+  draw();
+});
+
+['cL','cR','rD','rStr'].forEach(id=>{
+  const el=document.getElementById(id), out=document.getElementById(id+'v');
+  el.addEventListener('input',()=>{ out.textContent=el.value; if(!snapped) draw(); });
+});
+
+window.addEventListener('resize', resize);
+resize();
+</script>
